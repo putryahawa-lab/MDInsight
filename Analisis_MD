@@ -1,0 +1,406 @@
+#!/bin/bash
+# ============================================================
+# ANALISIS MD LENGKAP — Single System
+# Usage: bash analisis_MD.sh
+# Putrya | Universitas Indonesia / Unhan
+# ============================================================
+
+# ---- Deteksi nama sistem dari nama folder saat ini ----
+FOLDER="$(pwd)"
+SISTEM="$(basename "$FOLDER")"
+OUTPUT="$FOLDER/output_${SISTEM}"
+
+echo "============================================================"
+echo "  ANALISIS MD: $SISTEM"
+echo "  Folder input : $FOLDER"
+echo "  Folder output: $OUTPUT"
+echo "============================================================"
+
+# ---- Buat subfolder output ----
+mkdir -p "$OUTPUT"
+
+# ---- Jalankan Python script ----
+python3 - << PYEOF
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import matplotlib.gridspec as gridspec
+from scipy import stats
+from scipy.signal import savgol_filter
+from matplotlib.patches import Patch
+import os
+import glob
+import warnings
+warnings.filterwarnings('ignore')
+
+# ============================================================
+# KONFIGURASI
+# ============================================================
+FOLDER   = "$FOLDER"
+SISTEM   = "$SISTEM"
+OUTPUT   = "$OUTPUT"
+INTERVAL = 0.01    # ns per frame (10 ps)
+EQUIL_NS = 9.3     # ns akhir equilibrasi
+
+print(f"\n[INFO] Sistem   : {SISTEM}")
+print(f"[INFO] Output   : {OUTPUT}")
+
+# ============================================================
+# FUNGSI BANTU
+# ============================================================
+def find_file(pattern):
+    """Cari file berdasarkan pattern glob, return path pertama yang ditemukan."""
+    matches = glob.glob(os.path.join(FOLDER, pattern))
+    if not matches:
+        print(f"[SKIP] File tidak ditemukan: {pattern}")
+        return None
+    return matches[0]
+
+def load_dat(filepath, colnames=None):
+    """Load .dat file dengan comment #."""
+    if filepath is None:
+        return None
+    try:
+        df = pd.read_csv(filepath, comment='#', sep=r'\s+', header=None, engine='python')
+        if colnames:
+            df.columns = colnames[:len(df.columns)]
+        return df
+    except Exception as e:
+        print(f"[ERROR] Gagal load {filepath}: {e}")
+        return None
+
+def add_ns(df, frame_col=0):
+    """Tambah kolom ns dari kolom frame."""
+    df = df.copy()
+    df['ns'] = (df.iloc[:, frame_col] - 1) * INTERVAL
+    return df
+
+def get_prod(df, col, equil=EQUIL_NS):
+    """Ambil data fase produksi."""
+    return df[df['ns'] >= equil][col]
+
+def smooth(values, wl=301, po=3):
+    """Savitzky-Golay smoothing."""
+    wl = min(wl, len(values) - (1 if len(values) % 2 == 0 else 0))
+    if wl % 2 == 0:
+        wl -= 1
+    if wl < 5:
+        return values
+    return savgol_filter(values, window_length=wl, polyorder=po)
+
+def stat_dict(series, label):
+    """Return dict statistik."""
+    return {
+        'Parameter': label,
+        'Mean': round(series.mean(), 4),
+        'SD': round(series.std(), 4),
+        'Median': round(series.median(), 4),
+        'Min': round(series.min(), 4),
+        'Max': round(series.max(), 4),
+        'SEM': round(series.std() / np.sqrt(len(series)), 4),
+        'N_frames': len(series)
+    }
+
+# ============================================================
+# LOAD DATA
+# ============================================================
+# RMSD
+f_rmsd_com  = find_file("01.rmsd-COM_*.dat")
+f_rmsd_prot = find_file("01.rmsd-PROT_*.dat")
+f_rmsd_lig  = find_file("01.rmsd-LIG_*.dat")
+
+rmsd_com  = add_ns(load_dat(f_rmsd_com,  ['Frame','RMSD'])) if f_rmsd_com  else None
+rmsd_prot = add_ns(load_dat(f_rmsd_prot, ['Frame','RMSD'])) if f_rmsd_prot else None
+rmsd_lig  = add_ns(load_dat(f_rmsd_lig,  ['Frame','RMSD'])) if f_rmsd_lig  else None
+
+# RMSF
+f_rmsf = find_file("02.rmsf-PROT_*.dat")
+rmsf   = load_dat(f_rmsf, ['Residue','RMSF']) if f_rmsf else None
+
+# Radius of Gyration
+f_rog_com  = find_file("03.radgyr-COM_*.dat")
+f_rog_prot = find_file("03.radgyr-PROT_*.dat")
+f_rog_lig  = find_file("03.radgyr-LIG_*.dat")
+
+rog_com  = add_ns(load_dat(f_rog_com,  ['Frame','RoG'])) if f_rog_com  else None
+rog_prot = add_ns(load_dat(f_rog_prot, ['Frame','RoG'])) if f_rog_prot else None
+rog_lig  = add_ns(load_dat(f_rog_lig,  ['Frame','RoG'])) if f_rog_lig  else None
+
+# SASA
+f_sasa = find_file("13.sasa-*.dat")
+sasa   = pd.read_csv(f_sasa, sep=r'\s+', header=0, engine='python') if f_sasa else None
+
+# Secondary Structure
+f_ss_jml = find_file("14.Jumlah_SS-*.dat")
+f_ss_pct = find_file("14.Persentase_SS-*.dat")
+ss_jml   = pd.read_csv(f_ss_jml, sep=r'\s+', header=0, engine='python') if f_ss_jml else None
+ss_pct   = pd.read_csv(f_ss_pct, sep=r'\s+', header=0, engine='python') if f_ss_pct else None
+
+# H-bond fraction
+f_hbond_frac = find_file("04.hbond-fraction-protLig_A_*.dat")
+if f_hbond_frac is None:
+    f_hbond_frac = find_file("04.hbond-fraction-ProtLig_*.dat")
+hbond_frac = None
+if f_hbond_frac:
+    try:
+        hbond_frac = pd.read_csv(f_hbond_frac, comment='#', sep=r'\s+', header=None, engine='python')
+        hbond_frac.columns = ['Acceptor','DonorH','Donor','Frames','Frac','AvgDist','AvgAng']
+    except Exception as e:
+        print(f"[ERROR] H-bond fraction: {e}")
+
+# H-bond lifetime
+f_hbond_life = find_file("04.hbond-lifetime-ProtLig_*.dat")
+hbond_life = None
+if f_hbond_life:
+    try:
+        # Ambil hanya baris yang kolom pertamanya integer (skip baris angka tunggal)
+        rows = []
+        with open(f_hbond_life) as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith('#') or not line:
+                    continue
+                parts = line.split()
+                if len(parts) >= 5:
+                    rows.append(parts)
+        hbond_life = pd.DataFrame(rows, columns=['Set','Lifetime','Max','Avg','Frames','Name'])
+        for col in ['Lifetime','Max','Avg','Frames']:
+            hbond_life[col] = pd.to_numeric(hbond_life[col], errors='coerce')
+        hbond_life = hbond_life.dropna(subset=['Lifetime'])
+    except Exception as e:
+        print(f"[ERROR] H-bond lifetime: {e}")
+
+print("[INFO] Semua file berhasil di-load\n")
+
+# ============================================================
+# STATISTIK → CSV
+# ============================================================
+stats_rows = []
+
+if rmsd_com is not None:
+    p = get_prod(rmsd_com, 'RMSD')
+    stats_rows.append(stat_dict(p, 'RMSD_Complex (Å)'))
+if rmsd_prot is not None:
+    p = get_prod(rmsd_prot, 'RMSD')
+    stats_rows.append(stat_dict(p, 'RMSD_Protein (Å)'))
+if rmsd_lig is not None:
+    p = get_prod(rmsd_lig, 'RMSD')
+    stats_rows.append(stat_dict(p, 'RMSD_Ligan (Å)'))
+if rog_com is not None:
+    p = get_prod(rog_com, 'RoG')
+    stats_rows.append(stat_dict(p, 'RoG_Complex (Å)'))
+if rog_prot is not None:
+    p = get_prod(rog_prot, 'RoG')
+    stats_rows.append(stat_dict(p, 'RoG_Protein (Å)'))
+if rog_lig is not None:
+    p = get_prod(rog_lig, 'RoG')
+    stats_rows.append(stat_dict(p, 'RoG_Ligan (Å)'))
+if sasa is not None:
+    sasa_prod = sasa[sasa['timestep'] >= EQUIL_NS * 1000]
+    stats_rows.append(stat_dict(sasa_prod['all'],    'SASA_Total (Ų)'))
+    stats_rows.append(stat_dict(sasa_prod['apolar'], 'SASA_Apolar (Ų)'))
+    stats_rows.append(stat_dict(sasa_prod['polar'],  'SASA_Polar (Ų)'))
+if rmsf is not None:
+    stats_rows.append(stat_dict(rmsf['RMSF'], 'RMSF_Protein (Å)'))
+
+# Simpan CSV statistik utama
+df_stats = pd.DataFrame(stats_rows)
+csv_stats = os.path.join(OUTPUT, f'01_statistik_utama_{SISTEM}.csv')
+df_stats.to_csv(csv_stats, index=False)
+print(f"[SAVED] {csv_stats}")
+print(df_stats.to_string(index=False))
+
+# CSV Secondary Structure
+if ss_pct is not None:
+    ss_prod = ss_pct[ss_pct['timestep'] >= EQUIL_NS * 1000]
+    ss_cols = [c for c in ss_pct.columns if c != 'timestep']
+    ss_stats = []
+    for col in ss_cols:
+        ss_stats.append(stat_dict(ss_prod[col], col))
+    df_ss = pd.DataFrame(ss_stats)
+    csv_ss = os.path.join(OUTPUT, f'02_statistik_SS_{SISTEM}.csv')
+    df_ss.to_csv(csv_ss, index=False)
+    print(f"\n[SAVED] {csv_ss}")
+    print(df_ss.to_string(index=False))
+
+# CSV H-bond
+if hbond_frac is not None:
+    csv_hb = os.path.join(OUTPUT, f'03_hbond_fraction_{SISTEM}.csv')
+    hbond_frac.to_csv(csv_hb, index=False)
+    print(f"\n[SAVED] {csv_hb}")
+    print("\nTop 5 H-bond Protein-Ligan:")
+    print(hbond_frac[['Acceptor','Donor','Frac','AvgDist','AvgAng']].head(5).to_string(index=False))
+
+if hbond_life is not None:
+    csv_hl = os.path.join(OUTPUT, f'04_hbond_lifetime_{SISTEM}.csv')
+    hbond_life.to_csv(csv_hl, index=False)
+    print(f"[SAVED] {csv_hl}")
+
+# RMSF per residu
+if rmsf is not None:
+    csv_rmsf = os.path.join(OUTPUT, f'05_rmsf_perresidue_{SISTEM}.csv')
+    rmsf.to_csv(csv_rmsf, index=False)
+    print(f"[SAVED] {csv_rmsf}")
+
+# ============================================================
+# FIGURE 1 — RMSD & Radius of Gyration
+# ============================================================
+fig1, axes = plt.subplots(2, 2, figsize=(16, 10))
+fig1.patch.set_facecolor('white')
+fig1.suptitle(f'RMSD & Radius of Gyration — {SISTEM} (100 ns, 312 K)',
+               fontsize=13, fontweight='bold')
+
+# Panel A — RMSD Complex
+ax = axes[0, 0]
+if rmsd_com is not None:
+    prod_mean = get_prod(rmsd_com, 'RMSD').mean()
+    prod_std  = get_prod(rmsd_com, 'RMSD').std()
+    ax.plot(rmsd_com['ns'], rmsd_com['RMSD'], color='#AACFE4', linewidth=0.5, alpha=0.5)
+    ax.plot(rmsd_com['ns'], smooth(rmsd_com['RMSD'].values), color='#2C7BB6', linewidth=1.8, label='Complex')
+    ax.axvline(EQUIL_NS, color='#FDAE61', linewidth=1.8, linestyle='--', label=f'Equil. end')
+    ax.axhline(prod_mean, color='#D7191C', linewidth=1.5, linestyle='--',
+                label=f'Mean = {prod_mean:.3f} Å')
+    ax.fill_between(rmsd_com['ns'], prod_mean - prod_std, prod_mean + prod_std,
+                     alpha=0.10, color='#D7191C', label=f'±1 SD = {prod_std:.3f} Å')
+ax.set_xlabel('Time (ns)'); ax.set_ylabel('RMSD (Å)')
+ax.set_title('A. RMSD Complex', fontweight='bold', loc='left')
+ax.legend(fontsize=8); ax.set_facecolor('#f8f9fa')
+ax.grid(True, alpha=0.3, linestyle='--')
+
+# Panel B — RMSD Protein & Ligan
+ax = axes[0, 1]
+if rmsd_prot is not None:
+    ax.plot(rmsd_prot['ns'], smooth(rmsd_prot['RMSD'].values),
+             color='#1A9641', linewidth=1.8,
+             label=f'Protein (mean={get_prod(rmsd_prot,"RMSD").mean():.3f} Å)')
+if rmsd_lig is not None:
+    ax.plot(rmsd_lig['ns'], smooth(rmsd_lig['RMSD'].values),
+             color='#D7191C', linewidth=1.8,
+             label=f'Ligan (mean={get_prod(rmsd_lig,"RMSD").mean():.3f} Å)')
+ax.axvline(EQUIL_NS, color='#FDAE61', linewidth=1.8, linestyle='--', label='Equil. end')
+ax.set_xlabel('Time (ns)'); ax.set_ylabel('RMSD (Å)')
+ax.set_title('B. RMSD Protein & Ligan', fontweight='bold', loc='left')
+ax.legend(fontsize=8); ax.set_facecolor('#f8f9fa')
+ax.grid(True, alpha=0.3, linestyle='--')
+
+# Panel C — Radius of Gyration
+ax = axes[1, 0]
+if rog_com is not None:
+    ax.plot(rog_com['ns'], rog_com['RoG'], color='#AACFE4', linewidth=0.5, alpha=0.5)
+    ax.plot(rog_com['ns'], smooth(rog_com['RoG'].values), color='#6A3D9A', linewidth=1.8,
+             label=f'Complex (mean={get_prod(rog_com,"RoG").mean():.3f} Å)')
+if rog_prot is not None:
+    ax.plot(rog_prot['ns'], smooth(rog_prot['RoG'].values), color='#1A9641', linewidth=1.5,
+             alpha=0.8, label=f'Protein (mean={get_prod(rog_prot,"RoG").mean():.3f} Å)')
+ax.axvline(EQUIL_NS, color='#FDAE61', linewidth=1.8, linestyle='--', label='Equil. end')
+ax.set_xlabel('Time (ns)'); ax.set_ylabel('Radius of Gyration (Å)')
+ax.set_title('C. Radius of Gyration', fontweight='bold', loc='left')
+ax.legend(fontsize=8); ax.set_facecolor('#f8f9fa')
+ax.grid(True, alpha=0.3, linestyle='--')
+
+# Panel D — RMSD Distribution
+ax = axes[1, 1]
+if rmsd_com is not None:
+    ax.hist(get_prod(rmsd_com, 'RMSD'), bins=40, color='#2C7BB6',
+             edgecolor='white', alpha=0.7, density=True, label='Complex')
+if rmsd_prot is not None:
+    ax.hist(get_prod(rmsd_prot, 'RMSD'), bins=40, color='#1A9641',
+             edgecolor='white', alpha=0.5, density=True, label='Protein')
+if rmsd_lig is not None:
+    ax.hist(get_prod(rmsd_lig, 'RMSD'), bins=40, color='#D7191C',
+             edgecolor='white', alpha=0.5, density=True, label='Ligan')
+ax.set_xlabel('RMSD (Å)'); ax.set_ylabel('Density')
+ax.set_title('D. RMSD Distribution (Production Phase)', fontweight='bold', loc='left')
+ax.legend(fontsize=8); ax.set_facecolor('#f8f9fa')
+ax.grid(True, alpha=0.3, linestyle='--')
+
+plt.tight_layout()
+out1 = os.path.join(OUTPUT, f'Fig1_RMSD_RoG_{SISTEM}.png')
+plt.savefig(out1, dpi=180, bbox_inches='tight', facecolor='white')
+print(f"\n[SAVED] {out1}")
+plt.close()
+
+# ============================================================
+# FIGURE 2 — RMSF, SASA, Secondary Structure, H-bond
+# ============================================================
+fig2, axes = plt.subplots(2, 2, figsize=(16, 10))
+fig2.patch.set_facecolor('white')
+fig2.suptitle(f'RMSF, SASA, Secondary Structure & H-bond — {SISTEM} (312 K)',
+               fontsize=13, fontweight='bold')
+
+# Panel A — RMSF
+ax = axes[0, 0]
+if rmsf is not None:
+    ax.plot(rmsf['Residue'], rmsf['RMSF'], color='#2C7BB6', linewidth=1.2)
+    ax.fill_between(rmsf['Residue'], 0, rmsf['RMSF'], alpha=0.2, color='#2C7BB6')
+    ax.axhline(rmsf['RMSF'].mean(), color='#D7191C', linewidth=1.5, linestyle='--',
+                label=f'Mean = {rmsf["RMSF"].mean():.3f} Å')
+ax.set_xlabel('Residue Number'); ax.set_ylabel('RMSF (Å)')
+ax.set_title('A. RMSF per Residue (Protein)', fontweight='bold', loc='left')
+ax.legend(fontsize=8); ax.set_facecolor('#f8f9fa')
+ax.grid(True, alpha=0.3, linestyle='--')
+
+# Panel B — SASA
+ax = axes[0, 1]
+if sasa is not None:
+    sasa_s = smooth(sasa['all'].values, wl=51, po=3)
+    ax.plot(sasa['timestep']/1000, sasa['all'], color='#AACFE4', linewidth=0.5, alpha=0.5)
+    ax.plot(sasa['timestep']/1000, sasa_s, color='#FF7F00', linewidth=1.8,
+             label=f'Total (mean={sasa[sasa["timestep"]>=EQUIL_NS*1000]["all"].mean():.1f} Ų)')
+    ax.plot(sasa['timestep']/1000, sasa['apolar'], color='#6A3D9A',
+             linewidth=1.2, alpha=0.7, label='Apolar')
+    ax.plot(sasa['timestep']/1000, sasa['polar'], color='#1A9641',
+             linewidth=1.2, alpha=0.7, label='Polar')
+    ax.axvline(EQUIL_NS, color='#FDAE61', linewidth=1.8, linestyle='--', label='Equil. end')
+ax.set_xlabel('Time (ns)'); ax.set_ylabel('SASA (Ų)')
+ax.set_title('B. Solvent Accessible Surface Area', fontweight='bold', loc='left')
+ax.legend(fontsize=8); ax.set_facecolor('#f8f9fa')
+ax.grid(True, alpha=0.3, linestyle='--')
+
+# Panel C — Secondary Structure
+ax = axes[1, 0]
+if ss_pct is not None:
+    t = ss_pct['timestep'] / 1000
+    ax.plot(t, ss_pct['persen_@heliks'],    color='#D7191C', linewidth=1.2, label='α-Helix')
+    ax.plot(t, ss_pct['persen_betasheet'],  color='#2C7BB6', linewidth=1.2, label='β-Sheet')
+    ax.plot(t, ss_pct['persen_coil'],       color='#1A9641', linewidth=1.2, label='Coil')
+    ax.plot(t, ss_pct['persen_turn'],       color='#FF7F00', linewidth=1.2, label='Turn')
+    ax.plot(t, ss_pct['persen_3_10heliks'], color='#6A3D9A', linewidth=1.2, label='3₁₀-Helix')
+    ax.axvline(EQUIL_NS, color='#FDAE61', linewidth=1.8, linestyle='--', label='Equil. end')
+ax.set_xlabel('Time (ns)'); ax.set_ylabel('Secondary Structure (%)')
+ax.set_title('C. Secondary Structure Over Time', fontweight='bold', loc='left')
+ax.legend(fontsize=8, ncol=2); ax.set_facecolor('#f8f9fa')
+ax.grid(True, alpha=0.3, linestyle='--')
+
+# Panel D — H-bond Fraction Top 5
+ax = axes[1, 1]
+if hbond_frac is not None and len(hbond_frac) > 0:
+    top5 = hbond_frac.nlargest(5, 'Frac').copy()
+    top5['Label'] = (top5['Acceptor'].str.replace('@','·') +
+                     '\n↔ ' +
+                     top5['Donor'].str.replace('@','·'))
+    colors_hb = ['#2C7BB6','#74ADD1','#ABD9E9','#FDAE61','#F46D43']
+    bars = ax.barh(range(len(top5)), top5['Frac'].values,
+                    color=colors_hb[:len(top5)], edgecolor='gray',
+                    linewidth=0.7, alpha=0.85)
+    ax.set_yticks(range(len(top5)))
+    ax.set_yticklabels(top5['Label'].values, fontsize=7)
+    for bar, val in zip(bars, top5['Frac'].values):
+        ax.text(bar.get_width() + 0.005, bar.get_y() + bar.get_height()/2,
+                 f'{val:.3f}', va='center', fontsize=8)
+ax.set_xlabel('H-bond Fraction (0–1)')
+ax.set_title('D. Top 5 H-bond Protein–Ligan\n(Fraction of simulation time)',
+              fontweight='bold', loc='left')
+ax.set_facecolor('#f8f9fa')
+ax.grid(True, axis='x', alpha=0.3, linestyle='--')
+
+plt.tight_layout()
+out2 = os.path.join(OUTPUT, f'Fig2_RMSF_SASA_SS_Hbond_{SISTEM}.png')
+plt.savefig(out2, dpi=180, bbox_inches='tight', facecolor='white')
+print(f"[SAVED] {out2}")
+plt.close()
+
+print("\n============================================================")
+print(f"  SELESAI — Output tersimpan di: {OUTPUT}")
+print("============================================================")
+PYEOF
