@@ -175,7 +175,7 @@ If you use MDInsight in your research, please cite:
 
 Or in text format:
 
-Hawa, P. (2024). MDInsight: Automated Molecular Dynamics Post-processing for Reproducible Statistical Analysis and Reporting. Version 1.0.0. https://doi.org/10.5281/zenodo.XXXXXXX
+Hawa, P. (2026). MDInsight: Automated Molecular Dynamics Post-processing for Reproducible Statistical Analysis and Reporting. Version 1.0.0. https://doi.org/10.5281/zenodo.XXXXXXX
 
 ## License
 
@@ -219,6 +219,6 @@ Email: dr.putrya@gmail.com
 
 ---
 
-**Last Updated**: 2024  
+**Last Updated**: 2026  
 **Version**: 1.0.0  
 **Status**: Active Development & Maintenance
